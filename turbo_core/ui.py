@@ -49,7 +49,11 @@ COMMANDS = {
     "/models": "list installed models",
     "/file": "share a file with your next question: /file PATH [LINES]",
     "/paste": "paste a block of code (finish with /end)",
-    "/status": "Ollama, models, memory and speed tips",
+    "/status": "which free service is active, keys (masked), free limits, RAM",
+    "/login": "1-click free OpenRouter sign-in (opens your browser)",
+    "/connect": "add a free Groq or Gemini key: /connect groq  |  /connect gemini",
+    "/private": "private mode on/off: everything runs on this computer (local Ollama), nothing sent",
+    "/undo": "put back the files TURBO last changed",
     "/manage": "ask TURBO Manager to diagnose, optimize or fix the setup",
     "/build": "build a project on disk: /build NAME what to build  (continue: /build NAME more)",
     "/new": "start a fresh project: /new NAME what to build",
@@ -195,6 +199,24 @@ class ChatUI:
         self.builder = None   # active build-mode project
         self.auto = False     # /auto: build without confirmations
         self.building = False  # a build is running right now
+        self.pending_edit = False  # the attached code is a file TURBO may edit
+        from .coder import UndoManager
+
+        self.undo = UndoManager()  # /undo: files as they were before TURBO changed them
+
+    @property
+    def router(self):
+        """The free model chain (router.py), or None for local-only Ollama."""
+        llm = self.assistant.llm
+        return llm if getattr(llm, "is_router", False) else None
+
+    def file_guard(self):
+        """Check for the never-send list, when requests go to the cloud."""
+        if not self.assistant.sends_to_cloud:
+            return None
+        from .privacy import guard_path
+
+        return guard_path
 
     # -- screen pieces
 
@@ -203,14 +225,41 @@ class ChatUI:
         console.print()
         for line, color in zip(BANNER, GRADIENT):
             console.print(Text("  " + line, style=f"bold {color}"))
-        console.print(Text(f"  local coding assistant · v{__version__}", style=DIM))
+        console.print(Text(f"  free coding assistant · v{__version__}", style=DIM))
         console.print()
         self.print_status_line(system.snapshot(self.assistant))
         console.print(Text("  Ask anything, share code with /file, or type /help.  "
                            "Ctrl+C stops an answer.", style=DIM))
         console.print()
 
+    def print_router_line(self, snap: system.Snapshot) -> None:
+        router = self.router
+        line = Text("  ")
+        if router.private:
+            line.append("🔒 ", style="green")
+            line.append("Private mode: local Ollama only, nothing leaves this computer", style="green")
+        else:
+            tiers = [t.label for t in router.tiers()] + ["local Ollama"]
+            line.append("● ", style="green")
+            line.append("Free models: ", style="green")
+            line.append(" → ".join(tiers), style="cyan")
+        if snap.ram_free_gb is not None:
+            line.append(f"   RAM {snap.ram_free_gb} / {snap.ram_total_gb} GB free", style=DIM)
+        self.console.print(line)
+        if not router.private and not any(t.kind == "keyed" for t in router.tiers()):
+            self.console.print(Text(
+                "  i No login yet: free no-login services may log prompts (TURBO hides secrets and personal "
+                "details first). /login adds a free account in one click; /private keeps everything local.",
+                style=DIM))
+        if router.private and not router.candidates("code"):
+            from .router import LOCAL_HELP, LocalUnavailable
+
+            self.error(LocalUnavailable(LOCAL_HELP))
+
     def print_status_line(self, snap: system.Snapshot) -> None:
+        if self.router is not None:
+            self.print_router_line(snap)
+            return
         line = Text("  ")
         where = f"{snap.backend_label} (cloud, free tier)" if snap.is_cloud else "Ollama"
         if snap.ollama_ok:
@@ -251,13 +300,21 @@ class ChatUI:
         if self.builder is not None:
             auto = " auto" if self.auto else ""
             building = (f" · <style fg='ansigreen'>build: {html.escape(self.builder_label())}{auto}</style>")
-        return HTML(
-            f" chat <style fg='ansicyan'>{html.escape(settings.chat_model)}</style>"
-            f" · code <style fg='ansicyan'>{html.escape(settings.code_model)}</style>{attached}{building}"
-            " · /help · Ctrl+C stop · Ctrl+L clear"
-        )
+        if self.router is not None:
+            where = "🔒 private · Ollama" if self.router.private else html.escape(self.router.active_label)
+            models = f" <style fg='ansicyan'>{where}</style>"
+        else:
+            models = (f" chat <style fg='ansicyan'>{html.escape(settings.chat_model)}</style>"
+                      f" · code <style fg='ansicyan'>{html.escape(settings.code_model)}</style>")
+        return HTML(f"{models}{attached}{building} · /help · Ctrl+C stop · Ctrl+L clear")
 
     def error(self, error: Exception | str) -> None:
+        if getattr(error, "panel", False):
+            from rich.panel import Panel
+
+            self.console.print(Panel(str(error), title="Local Ollama isn't available", border_style="yellow",
+                                     expand=False))
+            return
         self.console.print(Text(f"✗ {error}", style="red"))
 
     def note(self, text: str, style: str = DIM) -> None:
@@ -356,13 +413,26 @@ class ChatUI:
             threading.Thread(target=warm, args=(model,), daemon=True).start()
 
     def ask(self, question: str) -> None:
+        from .coder import looks_like_error, preload_context
+
         context = self.pending_context
+        edit_mode = self.pending_edit
+        if looks_like_error(question):
+            # A pasted error: attach the code around each line it mentions
+            # now, so the model doesn't need another round trip to see it.
+            extra, refs = preload_context(question, Path.cwd(), guard=self.file_guard())
+            if refs:
+                names = ", ".join(sorted({r.path.name for r in refs}))
+                self.note(f"📎 Loaded the code around the error from {names}.", style="green")
+                context = f"{context}\n\n{extra}" if context else extra
+                edit_mode = True
         self.console.print(Text("◆ TURBO", style=f"bold {ACCENT}"))
         try:
             result, _ = self.with_choices(lambda: stream_call(
                 self.console,
                 lambda on_token: self.assistant.ask(
-                    question, session_id=self.session_id, context=context, on_token=on_token
+                    question, session_id=self.session_id, context=context, on_token=on_token,
+                    edit_mode=edit_mode,
                 ),
             ))
         except (LLMError, InputError) as error:
@@ -371,11 +441,68 @@ class ChatUI:
         if result is not None:
             self.pending_context = None
             self.pending_label = ""
+            self.pending_edit = False
             self.route_note()
             if self.assistant.last_reply_truncated:
                 self.note(f"(answer cut off at {self.assistant.settings.max_tokens} tokens: "
                           "ask \"continue\", or raise TURBO_MAX_TOKENS)")
+            self.apply_edits(result)
         self.console.print()
+
+    # -- precise file edits (SEARCH/REPLACE, see coder.py)
+
+    def apply_edits(self, reply: str) -> None:
+        """If the answer contains SEARCH/REPLACE blocks: show the diff, ask,
+        write (with an /undo snapshot), check, and let the model repair."""
+        from .coder import RepairSession, parse_edits
+
+        if not parse_edits(reply):
+            return
+
+        def ask_model(feedback: str) -> str:
+            self.console.print(Text("◆ TURBO", style=f"bold {ACCENT}"))
+            result, _ = self.with_choices(lambda: stream_call(
+                self.console, lambda on_token: self.assistant.ask(
+                    feedback, session_id=self.session_id, on_token=on_token, edit_mode=True)))
+            if result is None:
+                raise KeyboardInterrupt
+            return result
+
+        def confirm(changes) -> bool:
+            for change in changes:
+                self.console.print(Text(f"  {'new file' if change.old is None else 'edit'}: {change.rel}",
+                                        style="bold"))
+                self.show_diff(change.diff())
+            if self.auto:
+                return True
+            names = ", ".join(c.rel for c in changes)
+            return self.confirm(f"Apply {'this change' if len(changes) == 1 else 'these changes'} to {names}?",
+                                default=True)
+
+        session = RepairSession(Path.cwd(), self.undo, ask_model, confirm,
+                                notify=lambda text: self.note(text, style="yellow"), guard=self.file_guard())
+        try:
+            result = session.run(reply)
+        except KeyboardInterrupt:
+            self.note("(stopped - files already changed can be put back with /undo)")
+            return
+        except (LLMError, InputError) as error:
+            self.error(error)
+            return
+        if result.stopped == "declined":
+            self.note("Not applied. Nothing was changed.")
+            return
+        if result.applied:
+            names = ", ".join(sorted({c.rel for c in result.applied}))
+            self.note(f"✔ Updated {names}. /undo puts the previous version back.", style="green")
+        if result.check_errors:
+            self.note("⚠ The quick check still reports a problem:", style="yellow")
+            self.show_output(result.check_errors)
+        if result.stopped and result.stopped != "declined":
+            self.note(f"({result.stopped})", style="yellow")
+        elif not result.applied:
+            self.note("The suggested edits couldn't be matched to your files, so nothing was changed.",
+                      style="yellow")
 
     # -- free-limit fallback
 
@@ -462,6 +589,10 @@ class ChatUI:
             "/build": self.cmd_build,
             "/new": lambda rest: self.cmd_build(rest, fresh=True),
             "/auto": self.cmd_auto,
+            "/login": self.cmd_login,
+            "/connect": self.cmd_connect,
+            "/private": self.cmd_private,
+            "/undo": self.cmd_undo,
             "/exit": lambda _rest: "exit",
             "/quit": lambda _rest: "exit",
         }
@@ -499,6 +630,7 @@ class ChatUI:
         removed = self.assistant.reset(self.session_id)
         self.pending_context = None
         self.pending_label = ""
+        self.pending_edit = False
         self.console.clear()
         self.note(f"Conversation cleared ({removed} messages). Starting fresh.")
 
@@ -526,6 +658,8 @@ class ChatUI:
         self.warm(name)
 
     def ensure_installed(self, name: str) -> bool:
+        if self.router is not None:
+            return True  # checked when used; an unknown model gets the usual "what next?" question
         installed = self.assistant.llm.list_models()
         if name in installed or (":" not in name and f"{name}:latest" in installed):
             return True
@@ -554,6 +688,9 @@ class ChatUI:
         return True
 
     def cmd_models(self, _rest: str) -> None:
+        if self.router is not None:
+            self.print_chain()
+            return
         snap = system.snapshot(self.assistant)
         if not snap.ollama_ok:
             raise LLMError(snap.backend_error or "Ollama isn't running. Start the Ollama app (or run `ollama serve`).")
@@ -581,10 +718,46 @@ class ChatUI:
         self.console.print(table)
         self.note("Switch with /model NAME. Smaller models answer faster.")
 
+    def print_chain(self) -> None:
+        """The free model chain, in order, with each service's state."""
+        router = self.router
+        table = Table(box=None, padding=(0, 2), header_style=DIM)
+        table.add_column("#", style=DIM)
+        table.add_column("service")
+        table.add_column("state")
+        for number, (label, state) in enumerate(router.describe_chain(), 1):
+            table.add_row(str(number), label, state, style="yellow" if "limit" in state else None)
+        self.console.print(table)
+        self.note(f"Now answering: {router.active_label}. When one is busy TURBO asks before switching.")
+
+    def print_keys(self) -> None:
+        from .config import mask_key
+
+        settings = self.assistant.settings
+        groq = settings.groq_api_key or (settings.api_key if settings.provider == "groq" else "")
+        rows = [("OpenRouter", settings.openrouter_api_key, "/login"), ("Groq", groq, "/connect groq"),
+                ("Gemini", settings.gemini_api_key, "/connect gemini (optional)")]
+        line = Text("  keys: ", style=DIM)
+        for label, key, how in rows:
+            line.append(f"{label} ", style=DIM)
+            line.append(mask_key(key) if key else f"not set ({how})", style="cyan" if key else DIM)
+            line.append("   ")
+        self.console.print(line)
+
     def cmd_status(self, _rest: str) -> None:
         snap = system.snapshot(self.assistant, cpu_sample_seconds=0.3)
         self.print_status_line(snap)
-        self.print_limits()
+        if self.router is not None:
+            self.print_chain()
+            self.print_keys()
+            hidden = self.router.redactor.hidden_count
+            if hidden:
+                self.note(f"  privacy: {hidden} secret/personal value(s) hidden from cloud models this session")
+            self.print_limits()
+            if not self.router.private:
+                return
+        else:
+            self.print_limits()
         if snap.is_cloud:
             return
         if snap.cpu_percent is not None:
@@ -636,8 +809,19 @@ class ChatUI:
         if len(parts) > 1 and parts[-1].replace("-", "").isdigit():
             lines = parts[-1]
             parts = parts[:-1]
+        from .coder import numbered
+
         source = load_source(" ".join(parts).strip('"'), lines)
-        self.pending_context = source.selection
+        self.assistant.guard_file(source.path)
+        try:
+            shown = source.path.resolve().relative_to(Path.cwd().resolve()).as_posix()
+            self.pending_edit = True  # inside this folder: TURBO may propose edits to it
+        except ValueError:
+            shown = str(source.path)
+            self.pending_edit = False
+        # Numbered lines, so the model can point at exact lines and quote them.
+        self.pending_context = (f"{shown} (lines {source.start}-{source.end}):\n"
+                                f"{numbered(source.text, source.start, source.end)}")
         self.pending_label = f"{source.path.name if source.path else 'stdin'}:{source.start}-{source.end}"
         self.note(f"📎 Attached {source.label} lines {source.start}-{source.end}. "
                   "Now ask about it.", style="green")
@@ -776,3 +960,85 @@ class ChatUI:
         self.console.print(Text("◆ TURBO Manager", style=f"bold {ACCENT}"))
         self.manager.run(rest, ui=self)
         self.console.print()
+
+    # -- accounts, privacy, undo
+
+    def cmd_login(self, _rest: str) -> None:
+        from .auth import apply_to_assistant, login_openrouter
+
+        try:
+            key = login_openrouter(out=self.note)
+        except KeyboardInterrupt:
+            self.note("Sign-in cancelled. Nothing changed.")
+            return
+        apply_to_assistant(self.assistant, openrouter_api_key=key)
+        self.note("✓ Connected to OpenRouter (free models only). TURBO uses it before the no-login services.",
+                  style="green")
+
+    def cmd_connect(self, rest: str) -> None:
+        from .auth import CONNECT, apply_to_assistant, connect_key, validate_key
+
+        provider = rest.strip().lower()
+        if provider not in CONNECT:
+            self.console.print(Text("Connect a free API key (optional):", style="bold"))
+            self.console.print(Text("  1. Groq (recommended) - fast, about 1,000 requests a day per model"))
+            self.console.print(Text("  2. Google Gemini (optional) - for very large prompts"))
+            try:
+                answer = self.console.input("[yellow]Choose 1-2 (Enter to cancel):[/yellow] ").strip()
+            except (KeyboardInterrupt, EOFError):
+                self.console.print()
+                return
+            provider = {"1": "groq", "2": "gemini"}.get(answer, answer.lower())
+            if provider not in CONNECT:
+                self.note("Nothing changed.")
+                return
+
+        def ask_secret(prompt_text: str) -> str:
+            from prompt_toolkit import prompt as hidden_prompt
+
+            try:
+                return hidden_prompt(prompt_text, is_password=True)
+            except (KeyboardInterrupt, EOFError):
+                return ""
+
+        key = connect_key(provider, ask_secret, out=self.note,
+                          validate=lambda p, k: self.wait(lambda: validate_key(p, k), "Checking the key"))
+        if key:
+            apply_to_assistant(self.assistant, **{CONNECT[provider]["field"]: key})
+
+    def cmd_private(self, rest: str) -> None:
+        from dataclasses import replace
+
+        from .config import ConfigManager
+
+        args = rest.lower().split()
+        save = "--save" in args
+        args = [a for a in args if a != "--save"]
+        router = self.router
+        if router is None:
+            self.note("TURBO already runs only on this computer (local Ollama), so nothing is sent anywhere.")
+            return
+        on = {"on": True, "off": False}.get(args[0] if args else "", not router.private)
+        router.set_private(on)
+        self.assistant.settings = replace(self.assistant.settings, private_mode=on)
+        if save:
+            ConfigManager().save(private_mode=True if on else None)
+        if on:
+            self.note("🔒 Private mode ON: everything runs on this computer with Ollama. Nothing is sent to "
+                      "any cloud service." + (" (saved)" if save else " Add --save to keep it on next time."),
+                      style="green")
+            if not router.candidates("code"):
+                from .router import LOCAL_HELP, LocalUnavailable
+
+                self.error(LocalUnavailable(LOCAL_HELP))
+        else:
+            self.note("Private mode OFF: using the free cloud services again (secrets and personal details "
+                      "are still hidden before sending)." + (" (saved)" if save else ""))
+
+    def cmd_undo(self, _rest: str) -> None:
+        restored = self.undo.undo()
+        if not restored:
+            self.note("Nothing to undo: TURBO hasn't changed any files in this session.")
+            return
+        names = ", ".join(sorted({p.name for p in restored}))
+        self.note(f"↩ Put back {names} as it was before TURBO's last change.", style="green")

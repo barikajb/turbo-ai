@@ -320,7 +320,9 @@ def run_streamed(call, waiting_message: str, stream: bool, fancy: bool = False,
 def cmd_ask(assistant: Assistant, args) -> int:
     context = None
     if args.file:
-        context = load_source(args.file, args.lines).selection
+        source = load_source(args.file, args.lines)
+        assistant.guard_file(source.path)
+        context = source.selection
     question = " ".join(args.question)
     run_streamed(
         lambda on_token: assistant.ask(question, session_id=args.session, context=context, on_token=on_token),
@@ -444,6 +446,7 @@ def plain_chat(assistant: Assistant, args) -> int:
             parts = line[len("/file "):].split()
             try:
                 source = load_source(parts[0], parts[1] if len(parts) > 1 else None)
+                assistant.guard_file(source.path)
             except InputError as error:
                 print(error)
                 continue
@@ -536,6 +539,9 @@ def cmd_doctor(assistant: Assistant | None, args, setup_error: str = "") -> int:
     report(None, f"Conversation history: saved in {settings.db_path}" if settings.save_history
            else "Conversation history: this session only (in memory, never saved to disk)")
 
+    router = getattr(assistant, "llm", None) if assistant else None
+    if getattr(router, "is_router", False):
+        return _doctor_chain(assistant, report, lambda: problems)
     if settings.is_cloud:
         from turbo_core.cloud import provider_label
 
@@ -588,6 +594,62 @@ def cmd_doctor(assistant: Assistant | None, args, setup_error: str = "") -> int:
     return 0
 
 
+def _doctor_chain(assistant: Assistant, report, problems) -> int:
+    """doctor for the free model chain (router.py). Makes no model requests,
+    so it doesn't use up any free allowance."""
+    from turbo_core.config import mask_key
+
+    router = assistant.llm
+    settings = assistant.settings
+    if router.private:
+        report(None, "Private mode is on: only local Ollama is used, nothing is sent to the cloud")
+    else:
+        report(None, "Models: free services, tried in this order (TURBO asks before switching):")
+    for number, (label, state) in enumerate(router.describe_chain(), 1):
+        print(f"      {number}. {label}: {state}")
+    groq = settings.groq_api_key or (settings.api_key if settings.provider == "groq" else "")
+    for label, key, how in (("OpenRouter", settings.openrouter_api_key, "turbo login"),
+                            ("Groq", groq, "turbo connect groq"),
+                            ("Gemini (optional)", settings.gemini_api_key, "turbo connect gemini")):
+        report(True if key else None, f"{label} key: {mask_key(key) if key else 'not set'}",
+               "" if key else f"Optional: {how}")
+    if router.private and not router.candidates("code"):
+        report(False, "Private mode needs local Ollama, and it isn't running",
+               "Start the Ollama app (or run: ollama serve), then: ollama pull qwen2.5-coder:1.5b")
+    report(None, "Privacy: secrets and personal details are hidden before anything is sent; "
+                 "files in .turboignore (and .env, keys) are never sent")
+    state, _detail = check_port(settings.host, settings.port)
+    if state == "busy":
+        report(False, f"Port {settings.port} is used by another program",
+               "Set TURBO_PORT to another number (and turbo.serverUrl in VS Code)")
+    print()
+    if problems():
+        print(f"{problems()} problem(s) found. Fix the items marked above, then run `turbo doctor` again.")
+        return 1
+    print("All good. Try: turbo")
+    return 0
+
+
+def cmd_login(_assistant, args) -> int:
+    from turbo_core.auth import login_openrouter
+
+    login_openrouter(out=print)
+    print("✓ Connected to OpenRouter (free models only). Run: turbo")
+    return 0
+
+
+def cmd_connect(_assistant, args) -> int:
+    import getpass
+
+    from turbo_core.auth import connect_key
+
+    if not sys.stdin.isatty():
+        raise InputError("turbo connect asks for a key, so run it in an interactive terminal.")
+    provider = args.provider or "groq"
+    key = connect_key(provider, getpass.getpass, out=print)
+    return 0 if key else 1
+
+
 def cmd_build(assistant: Assistant, args) -> int:
     from turbo_core.ui import ChatUI
 
@@ -619,7 +681,7 @@ def cmd_serve(_assistant: Assistant, args) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="turbo", description="TURBO local coding assistant")
+    parser = argparse.ArgumentParser(prog="turbo", description="TURBO free coding assistant")
     parser.add_argument("-s", "--session", default="cli", help="conversation name (default: cli)")
     parser.add_argument(
         "--no-stream", action="store_true", help="print answers all at once instead of word by word"
@@ -665,6 +727,13 @@ def build_parser() -> argparse.ArgumentParser:
                    help="skip the menu and use this provider")
     p.set_defaults(func=None)
 
+    p = sub.add_parser("login", help="1-click free OpenRouter sign-in in your browser (saves the key)")
+    p.set_defaults(func=cmd_login)
+
+    p = sub.add_parser("connect", help="add a free Groq or Gemini API key (optional)")
+    p.add_argument("provider", nargs="?", choices=["groq", "gemini"], help="default: groq")
+    p.set_defaults(func=cmd_connect)
+
     p = sub.add_parser("manage", help="ask TURBO Manager to diagnose, optimize or fix the setup")
     p.add_argument("task", nargs="+", help="e.g. \"it's too slow\"")
     p.set_defaults(func=cmd_manage)
@@ -690,6 +759,8 @@ def main(argv: list[str] | None = None, assistant: Assistant | None = None) -> i
     try:
         if args.command == "serve":
             return cmd_serve(None, args)
+        if args.command in ("login", "connect"):
+            return args.func(None, args)
         if args.command == "setup":
             from turbo_core.setup import run_setup
 

@@ -233,3 +233,110 @@ class SpeedTipTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class EditFlowTests(unittest.TestCase):
+    """Pasted error -> code preloaded -> SEARCH/REPLACE shown, confirmed, written; /undo."""
+
+    def setUp(self):
+        import os
+
+        self.project = temp_dir(self)
+        (self.project / "calc.py").write_text("def avg(xs):\n    return sum(xs) / len(xs)\n\nprint(avg([]))\n",
+                                              encoding="utf-8")
+        old = os.getcwd()
+        os.chdir(self.project)
+        self.addCleanup(os.chdir, old)
+
+    def make_ui(self, *replies):
+        assistant, llm = make_assistant(self, *replies)
+        chat = ui.ChatUI(assistant, "s", console=console())
+        return chat, llm
+
+    FIX = ("Empty list.\n\ncalc.py\n<<<<<<< SEARCH\ndef avg(xs):\n    return sum(xs) / len(xs)\n=======\n"
+           "def avg(xs):\n    return sum(xs) / len(xs) if xs else 0\n>>>>>>> REPLACE\n")
+
+    def test_pasted_traceback_preloads_code_and_applies_fix(self):
+        chat, llm = self.make_ui(self.FIX)
+        tb = (f'Traceback (most recent call last):\n  File "{self.project / "calc.py"}", line 2, in avg\n'
+              "ZeroDivisionError: division by zero")
+        with mock.patch.object(chat, "confirm", return_value=True) as confirm:
+            chat.ask(tb)
+        sent = llm.calls[0]["messages"][-1]["content"]
+        self.assertIn("2 |     return sum(xs) / len(xs)", sent)                 # numbered window
+        self.assertIn("SEARCH/REPLACE", llm.calls[0]["messages"][0]["content"])  # edit instructions
+        confirm.assert_called_once()
+        self.assertIn("if xs else 0", (self.project / "calc.py").read_text(encoding="utf-8"))
+        self.assertIn("Updated calc.py", output(chat.console))
+        chat.handle_command("/undo")
+        self.assertNotIn("if xs else 0", (self.project / "calc.py").read_text(encoding="utf-8"))
+        self.assertIn("Put back calc.py", output(chat.console))
+
+    def test_declining_leaves_the_file(self):
+        chat, _ = self.make_ui(self.FIX)
+        with mock.patch.object(chat, "confirm", return_value=False):
+            chat.ask("fix calc.py")
+        self.assertNotIn("if xs else 0", (self.project / "calc.py").read_text(encoding="utf-8"))
+        self.assertIn("Nothing was changed", output(chat.console))
+
+    def test_file_command_attaches_numbered_lines(self):
+        chat, llm = self.make_ui("It divides by zero.")
+        chat.handle_command("/file calc.py")
+        chat.ask("what's wrong?")
+        sent = llm.calls[0]["messages"][-1]["content"]
+        self.assertIn("calc.py (lines 1-4)", sent)
+        self.assertIn("4 | print(avg([]))", sent)
+
+    def test_undo_with_nothing_to_undo(self):
+        chat, _ = self.make_ui()
+        chat.handle_command("/undo")
+        self.assertIn("Nothing to undo", output(chat.console))
+
+
+class RouterUiTests(unittest.TestCase):
+    def make_ui(self, **settings):
+        from pathlib import Path
+
+        from turbo_core.assistant import Assistant
+        from turbo_core.config import Settings
+        from turbo_core.conversation import MemoryConversationStore
+        from turbo_core.router import ModelRouter
+
+        settings = Settings(db_path=Path("unused.db"), provider="auto", **settings)
+        router = ModelRouter(settings, local_factory=lambda: (_ for _ in ()).throw(OSError()))
+        assistant = Assistant(router, MemoryConversationStore(), settings)
+        router.bind(lambda: assistant.settings)
+        return ui.ChatUI(assistant, "s", console=console())
+
+    def test_status_shows_chain_keys_and_privacy_notice(self):
+        chat = self.make_ui()
+        chat.handle_command("/status")
+        text = output(chat.console)
+        for expected in ("Kilo", "Pollinations", "LLM7", "not set (/login)", "No login yet"):
+            self.assertIn(expected, text)
+
+    def test_keys_are_masked(self):
+        chat = self.make_ui(groq_api_key="gsk_" + "s" * 40 + "TAIL")
+        chat.handle_command("/status")
+        text = output(chat.console)
+        self.assertIn("TAIL", text)
+        self.assertNotIn("s" * 10, text)
+        self.assertNotIn("No login yet", text)
+
+    def test_private_toggle(self):
+        chat = self.make_ui()
+        chat.handle_command("/private on")
+        self.assertTrue(chat.router.private)
+        self.assertTrue(chat.assistant.settings.private_mode)
+        self.assertIn("Private mode ON", output(chat.console))
+        self.assertIn("ollama serve", output(chat.console))  # Ollama isn't running in this test
+        chat.handle_command("/private")
+        self.assertFalse(chat.router.private)
+
+    def test_env_file_is_refused_for_cloud(self):
+        project = temp_dir(self)
+        (project / ".env").write_text("API_KEY=abc123456\n", encoding="utf-8")
+        chat = self.make_ui()
+        chat.handle_command(f"/file {project / '.env'}")
+        self.assertIn("never-send list", output(chat.console))
+        self.assertIsNone(chat.pending_context)
