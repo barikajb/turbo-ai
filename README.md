@@ -1,8 +1,14 @@
-# TURBO - local coding assistant
+# TURBO - free coding assistant
 
-TURBO answers questions, explains code, and fixes bugs (as unified diffs) using
-models running on your own machine through [Ollama](https://ollama.com).
-No API keys and no paid services. Your code never leaves your computer.
+TURBO answers questions, explains code, and fixes bugs right in your files. It's free
+and works **straight after `pip install`, with no account or API key**. A free 1-click
+login makes it faster, and `/private` keeps everything on your own computer through
+[Ollama](https://ollama.com).
+
+```
+pip install turbo-eden.xi
+turbo
+```
 
 Use it from:
 - **the terminal**: type `turbo` for an interactive chat (live Markdown, syntax-highlighted
@@ -14,71 +20,112 @@ Use it from:
 
 ```
 VS Code extension ──HTTP (127.0.0.1)──▶ turbo serve ─┐
-terminal: turbo ask/fix ─────────────────────────────┼─▶ turbo_core ──▶ Ollama (local models)
-                                                     └── SQLite conversation history (~/.turbo)
+terminal: turbo ask/fix ─────────────────────────────┼─▶ turbo_core ─▶ privacy guard ─▶ free model chain
+                                                     │                                  (cloud services,
+                                                     │                                   then local Ollama)
+                                                     └── conversation memory (this session only)
 ```
 
 ## Install
 
-You need **Python 3.10+**. Then choose where the AI models run:
+You need **Python 3.10+** (Windows, macOS or Linux). Then `pip install turbo-eden.xi`
+(or `pipx install turbo-eden.xi`, see step 2) and type `turbo`. That's all: TURBO starts
+on free services that need no login.
 
-- **Free cloud API**: no downloads and almost no RAM; works on any laptop.
-  Run `turbo setup` after installing (step 2) and pick **Groq** (recommended), Google
-  Gemini or OpenRouter. You can skip step 1 entirely.
-- **Local Ollama**: fully private and offline, but the models need 2-5 GB of RAM.
-  Follow step 1.
+Optional, any time later:
+- `turbo login` (or `/login` in the chat): a free OpenRouter account in **one click**. Your
+  browser opens, you click *Authorize*, and the key is saved for you. No copying keys.
+- `turbo connect groq` (or `/connect`): add a free Groq key. Groq is the fastest
+  (about 1-3 seconds an answer) with about 1,000 requests a day per model.
+- `turbo connect gemini`: an optional Google Gemini key, used only for very large prompts.
+- **Local Ollama** (step 1 below): fully private and offline, but the models need
+  1-3 GB of RAM. Used by `/private`, and as the last fallback.
 
-It works on Windows, macOS and Linux.
+**Never add a credit card or payment method** to any of these accounts. Without one there
+is nothing to charge, and TURBO only uses free models.
 
-### Free cloud mode (no costs)
+### The free model chain
 
-`turbo setup` walks you through it:
+TURBO sends each request to the first free service that's available:
+
+| # | Service | Needs | Notes |
+|---|---|---|---|
+| 1 | Groq | free key (`turbo connect groq`) | fastest |
+| 2 | OpenRouter | free 1-click login (`turbo login`) | model `openrouter/free`: free models only |
+| 3 | Google Gemini | free key (optional, off by default) | only if you connect it; takes very large prompts |
+| 4 | Kilo | nothing | about 200 requests an hour |
+| 5 | Pollinations | nothing | |
+| 6 | LLM7 | nothing | small allowance |
+| 7 | Ollama on your computer | Ollama installed | private; picks `qwen2.5-coder:1.5b` when under 4 GB RAM is free, else `:3b` (`ollama_model` in config to choose) |
+
+Services you haven't connected are skipped. `/status` shows the chain, which service is
+answering, your keys (masked) and free RAM.
+
+**When a service is busy** (free limit reached, a server error or a timeout), TURBO
+**asks you first**, with estimated times. It never switches silently:
+
+```
+⚠ Kilo (kilo-auto/free) reached its free limit (resets in about 40s).
+  1. Continue now with Pollinations (openai) - free, no login; may log prompts   ~6s to finish
+  2. Continue now with LLM7 (default) - free, no login; may log prompts           ~6s to finish
+  3. Continue now with qwen2.5-coder:3b on this computer (...)                    ~25s to finish
+  4. Wait for Kilo                                                                ~46s to finish
+  5. Cancel
+Continue? Choose 1-5 [1]:
+```
+
+Your choice lasts until the first service is free again. If nothing is left, TURBO
+suggests `/login` or `/connect`, which have their own free limits.
+
+### Privacy
+
+- **Secrets and personal details are hidden before anything leaves your computer.**
+  API keys (`sk-...`, `sk-or-v1-...`, `gsk_...`, `AIza...`, `AKIA...`, GitHub and Slack
+  tokens, private keys), `KEY` / `SECRET` / `TOKEN` / `PASSWORD` values, emails, IP
+  addresses, internal host names and your home-folder path are swapped for placeholders
+  like `REDACTED_SECRET_1`. The real values stay on your computer and are put back into
+  the answer as it arrives, so fixes still contain your real code.
+- **`.turboignore`**: files that are never sent to a cloud model, written like
+  `.gitignore` (in your project or `~/.turbo/`). `.env`, `*.pem`, `*.key`, `id_rsa*`,
+  `credentials.json`, `secrets/` and similar are always blocked.
+- **`/private`**: everything runs in local Ollama and nothing is sent anywhere.
+  `/private on --save` keeps it on.
+- The no-login services (Kilo, Pollinations, LLM7) may log prompts and use them to improve
+  their models. Your code itself (logic, names, comments) is still visible to the service
+  answering. Use `/private` for code that must not leave your computer.
+- Encryption can't hide code from a model, which has to read it. HTTPS protects the trip.
+- Proxies: TURBO uses `HTTPS_PROXY` / `HTTP_PROXY`, or `proxy` in `~/.turbo/config.json`.
+
+Keys from `/login` and `/connect` are saved in `~/.turbo/config.json` (private to your
+user; `chmod 600` on macOS/Linux). The environment variables `OPENROUTER_API_KEY`,
+`GROQ_API_KEY` and `GEMINI_API_KEY` override the file.
+
+### Free cloud mode with one provider (`turbo setup`)
+
+`turbo setup` is the older way to pick one provider (it goes first in the chain), or to
+switch to **local Ollama only**. It walks you through it:
 1. Sign up for a free API key (the wizard shows the link, e.g. https://console.groq.com/keys).
    **Don't add a credit card or payment method.** Without one there is nothing to charge.
 2. Paste the key. It's checked, saved only on your computer in `~/.turbo/.env`, and never
    shown or sent anywhere except to that provider.
 3. TURBO picks free models automatically and runs a test request.
 
-TURBO only ever uses free models (on OpenRouter, only models marked `:free`). Nothing
+TURBO only ever uses free models (on OpenRouter, only free ones). Nothing
 gets billed. Switch back to local any time with `turbo setup` → *Local Ollama*.
-
-**When a free limit is reached**, TURBO asks what to do, with estimated times:
-
-```
-⚠ qwen/qwen3.8-27b reached its free limit (resets in about 15s).
-  1. Continue now with openai/gpt-oss-120b                          ~1s to finish
-  2. Continue now with qwen2.5-coder:3b on this computer (...)      ~25s to finish
-  3. Wait for qwen/qwen3.8-27b                                      ~16s to finish
-  4. Cancel
-Continue? Choose 1-4 [1]:
-```
-
-- Limits are counted **per model**, so TURBO offers the provider's next-best free model,
-  then local Ollama (only if it's installed and running), then waiting for the reset.
-- A switch lasts until the original model's limit resets, then TURBO goes back to it.
-- Estimates come from the provider's reset timers and how fast each model has been
-  answering you.
-- A request too big for the free **per-minute** token limit is caught *before* it's
-  sent, with a recommendation to select less code. Only sharing the part you need help
-  with is the best way to stay within the free limits.
-- `/status` shows how many requests and tokens each model has left.
-- VS Code shows the same choices as a pop-up.
 
 **Conversation memory:** TURBO remembers the conversation only while it's running, so
 follow-ups work, but it is kept in memory and never saved to disk. Close TURBO (or the
 terminal) and it's gone. Set `TURBO_SAVE_HISTORY=1` if you'd rather keep history between
 sessions.
 
-**Privacy note:** in cloud mode, your questions and the code you share go to that provider.
-Google may use free-tier Gemini prompts to improve its products. Use local Ollama for code
-you can't share.
-
-1. *(Local mode only)* **Install Ollama** from https://ollama.com and start it. Then download the two default
+1. *(Optional: for `/private` and offline use)* **Install Ollama** from https://ollama.com and start it. Then download the two default
    models (about 4 GB in total, one time only):
    ```
    ollama pull qwen2.5-coder:3b
    ollama pull llama3.2:3b
    ```
+   Low on RAM? `ollama pull qwen2.5-coder:1.5b` (1 GB) is used automatically when less than
+   4 GB is free.
    `qwen2.5-coder:3b` handles explain/fix and `llama3.2:3b` answers plain questions. Both are
    small and fast enough for a laptop without a GPU. With a good GPU, `qwen2.5-coder:7b`
    finds bugs better: switch with `/model code qwen2.5-coder:7b --save`.
@@ -98,7 +145,8 @@ you can't share.
    ```
    turbo doctor
    ```
-   It checks Ollama, the models and the server port, and tells you how to fix anything missing.
+   It shows the free model chain, which keys are set (masked), and whether local Ollama
+   is ready. It makes no model requests, so it doesn't use up any free allowance.
 
 4. **Start chatting**: type `turbo`.
 
@@ -129,7 +177,7 @@ immediately. On Windows you can instead add the clone to your PATH and use `turb
 
 ## Terminal chat
 
-Type `turbo`. You get a status line (Ollama, models, free RAM), then a prompt. Answers
+Type `turbo`. You get a status line (the free services in use, free RAM), then a prompt. Answers
 stream in live as formatted Markdown with highlighted code. A spinner shows until the
 first word, so you can always tell it's working.
 
@@ -138,10 +186,14 @@ first word, so you can always tell it's working.
 | `/help` | commands and keys |
 | `/clear` | forget the conversation and clear the screen |
 | `/model` | show models · `/model NAME` switch both · `/model code NAME` or `/model chat NAME` switch one · add `--save` to keep it. Offers to download a model you don't have. |
-| `/models` | installed models, sizes, and whether each runs on CPU or GPU |
-| `/file PATH [LINES]` | share a file (or lines `10-40`) with your next question |
+| `/models` | the free model chain (or, in local-only mode, installed models and CPU/GPU) |
+| `/file PATH [LINES]` | share a file (or lines `10-40`) with your next question; TURBO can then edit it |
 | `/paste` | paste a block of code, end with `/end` |
-| `/status` | Ollama, memory, CPU/GPU, and speed tips |
+| `/status` | which free service is answering, the chain, keys (masked), free limits, RAM |
+| `/login` | free 1-click OpenRouter sign-in (opens your browser) |
+| `/connect` | add a free Groq key, or an optional Gemini key (hidden input, checked before saving) |
+| `/private` | private mode on/off: only local Ollama, nothing sent anywhere (`--save` to keep it) |
+| `/undo` | put back the files TURBO last changed, exactly as they were |
 | `/manage TASK` | ask TURBO Manager (see below) |
 | `/build NAME ...` · `/new NAME ...` | build a project on disk (see *Build mode*) |
 | `/auto` | build without `[Y/n]` questions |
@@ -152,10 +204,33 @@ first word, so you can always tell it's working.
 | Enter / Alt+Enter | send / new line |
 | Ctrl+C | stop the answer · clear the line · twice to quit |
 | Ctrl+L | clear the screen |
-| Up / Down | previous messages (saved in `~/.turbo/history`) |
+| Up / Down | previous messages (this session only) |
 | Tab | complete a `/command` |
 
 `turbo --plain` gives simple text output (also used automatically when output is piped).
+
+## Fixing code in your files
+
+Paste an error, or share a file with `/file`, and ask. TURBO changes the file for you,
+precisely and with your OK:
+
+1. **Context first.** When you paste a Python or JavaScript/TypeScript error, TURBO finds
+   the files and line numbers in it and attaches the 40 lines around each one (numbered,
+   `12 | code`) plus a short project tree, so the model sees the code straight away.
+2. **Targeted edits.** The model answers with small `SEARCH` / `REPLACE` blocks (a few
+   exact lines and what they become), not whole rewritten files.
+3. **Exact matching.** Each `SEARCH` must match exactly one place in the file. If it
+   matches nowhere or in several places, the model is shown the real lines and corrects
+   itself.
+4. **You decide.** You see the diff and answer `[Y/n]`. The file is snapshotted first, so
+   `/undo` puts it back exactly.
+5. **Checked.** After writing, TURBO runs a quick check (`python -m py_compile`, or
+   `npx tsc --noEmit` for TypeScript projects with a `tsconfig.json`). If it fails, the
+   error goes back to the model to repair.
+
+To protect your free limits, a repair uses at most **8 model calls** per request and
+**3 repair attempts** after a failed check. Files outside the current folder, and files
+on the never-send list, are never edited.
 
 ## Build mode: describe it, TURBO writes it
 
@@ -331,7 +406,8 @@ programs. Web pages are refused. Set `TURBO_TOKEN` to also require an
 
 ## Troubleshooting
 
-- **"Can't reach Ollama"**: start the Ollama app, or run `ollama serve`. Or use free cloud mode: `turbo setup`.
+- **"Local Ollama isn't available"**: start the Ollama app, or run `ollama serve`. Or turn off `/private`, or `/login`.
+- **A free service is busy**: pick another one from the list TURBO shows, or `/login` / `/connect` for your own free limits.
 - **"free limit was reached"** (cloud): wait for the time shown, or `/model` to another model (limits are per model).
 - **"rejected the API key"** (cloud): run `turbo setup` and paste the key again.
 - **"Model ... is not installed"**: run the `ollama pull ...` command shown.
@@ -349,7 +425,11 @@ pyproject.toml           packaging (pip/pipx install)
 turbo_core/ui.py         interactive chat (rich + prompt_toolkit)
 turbo_core/manager.py    TURBO Manager agent, tools and playbooks
 turbo_core/builder.py    build mode (write_file, read_file, list_directory, run_shell_command)
-turbo_core/fallback.py   free-limit fallback chain
+turbo_core/router.py     free model chain (ModelRouter): tiers, ask-before-switching, local RAM-aware fallback
+turbo_core/privacy.py    secret/personal-detail redaction and .turboignore
+turbo_core/coder.py      SEARCH/REPLACE edits, /undo, traceback pre-loading, checks
+turbo_core/auth.py       `turbo login` (OpenRouter OAuth PKCE) and `/connect`
+turbo_core/fallback.py   the "what next?" question (Decision, Option) and single-provider fallback
 turbo_core/system.py     status snapshot and speed tips
 turbo_core/cloud.py      free cloud providers (Groq, Gemini, OpenRouter)
 turbo_core/setup.py      `turbo setup` wizard
