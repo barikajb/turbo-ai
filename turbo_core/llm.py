@@ -52,6 +52,10 @@ class LLMRateLimited(LLMError):
     pass
 
 
+class LLMServerError(LLMBadResponse):
+    """The provider had a problem on its side (HTTP 5xx). Worth trying elsewhere."""
+
+
 class OllamaClient:
     def __init__(
         self,

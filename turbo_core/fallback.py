@@ -44,9 +44,10 @@ class Option:
     wait_seconds: float = 0.0
     model: str | None = None
     backend: str = "cloud"    # "cloud" or "local"
+    tier: str = ""            # service name, used by the model router (router.py)
 
     def to_dict(self) -> dict[str, Any]:
-        return {"kind": self.kind, "label": self.label, "model": self.model, "backend": self.backend,
+        return {"kind": self.kind, "label": self.label, "model": self.model, "backend": self.backend, "tier": self.tier,
                 "estimate_seconds": round(self.estimate_seconds, 1),
                 "wait_seconds": round(self.wait_seconds, 1)}
 
@@ -59,6 +60,7 @@ class Decision:
     kind: str = "limit"       # "limit" or "too_large"
     advice: str = ""
     failed_model: str = ""
+    failed_tier: str = ""
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
 
     def to_dict(self) -> dict[str, Any]:

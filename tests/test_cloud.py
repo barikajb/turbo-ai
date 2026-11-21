@@ -152,10 +152,11 @@ class SettingsTests(unittest.TestCase):
 
     def test_make_client_picks_backend(self):
         cloud_client = make_client(Settings(provider="groq", api_key="k", db_path=temp_dir(self) / "x.db"))
-        from turbo_core.fallback import FallbackClient
+        from turbo_core.router import ModelRouter
 
-        self.assertIsInstance(cloud_client, FallbackClient)
-        self.assertIsInstance(cloud_client.primary, cloud.OpenAICompatClient)
+        self.assertIsInstance(cloud_client, ModelRouter)
+        self.assertEqual(cloud_client.tiers()[0].name, "groq")  # the chosen provider goes first
+        self.assertIsInstance(cloud_client.client(cloud_client.tiers()[0]), cloud.OpenAICompatClient)
         local = make_client(Settings(db_path=temp_dir(self) / "x.db"))
         self.assertEqual(type(local).__name__, "OllamaClient")
 

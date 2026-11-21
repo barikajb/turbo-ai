@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from typing import Callable, Iterator, Protocol
 
-from . import diffing, prompts
+from . import diffing, privacy, prompts
 from .config import Settings
 from .conversation import ConversationStore, MemoryConversationStore
 from .llm import OllamaClient
@@ -79,6 +79,20 @@ class Assistant:
         if changes:
             self.settings = replace(self.settings, **changes)
 
+    @property
+    def sends_to_cloud(self) -> bool:
+        """True when requests leave this computer (not local Ollama / /private)."""
+        return self.settings.is_cloud and not getattr(self.llm, "private", False)
+
+    def guard_file(self, path) -> None:
+        """Refuse files on the never-send list (.env, keys, .turboignore) for cloud models."""
+        if not path or not self.sends_to_cloud:
+            return
+        try:
+            privacy.guard_path(path)
+        except privacy.PrivacyError as error:
+            raise InputError(str(error)) from None
+
     # ---- public API -------------------------------------------------------
 
     def ask(
@@ -88,11 +102,17 @@ class Assistant:
         context: str | None = None,
         language: str | None = None,
         on_token: OnToken | None = None,
+        edit_mode: bool = False,
     ) -> str:
+        """edit_mode: the model may change files on disk with SEARCH/REPLACE
+        blocks (see coder.py); used when the user shared files or an error."""
         question = _require(question, "question")
         context = _limit(context, MAX_CODE_CHARS, "context") if context else None
         message = prompts.ask_message(question, context, prompts.guess_language(None, language))
-        return self._converse(session_id, message, model=None, on_token=on_token)
+        model = self.settings.code_model if edit_mode else None
+        system = prompts.SYSTEM_PROMPT + ("\n\n" + prompts.CODER_PROMPT if edit_mode else "")
+        return self._converse(session_id, message, model=model, on_token=on_token, system=system,
+                              max_tokens=None if edit_mode else True)
 
     def explain(
         self,
@@ -104,6 +124,7 @@ class Assistant:
         session_id: str = "default",
         on_token: OnToken | None = None,
     ) -> str:
+        self.guard_file(filename)
         code = _limit(_require(code, "code"), MAX_CODE_CHARS, "code")
         lang = prompts.guess_language(filename, language)
         shape = diffing.analyze(code)
@@ -123,6 +144,7 @@ class Assistant:
         start_line: int = 1,
         on_token: OnToken | None = None,
     ) -> FixResult:
+        self.guard_file(filename)
         code = _limit(_require(code, "code"), MAX_CODE_CHARS, "code")
         lang = prompts.guess_language(filename, language)
         shape = diffing.analyze(code)
@@ -178,13 +200,14 @@ class Assistant:
         on_token: OnToken | None = None,
         max_tokens: int | None | bool = True,
         expected_output_chars: int = 0,
+        system: str | None = None,
     ) -> str:
         """Send message with session history. model=None picks automatically:
         the code model if code is in play, otherwise the faster chat model.
         With on_token, the reply is streamed and each piece passed to it."""
         session_id = (session_id or "default").strip()[:100] or "default"
         history = self.store.history(session_id, self.settings.history_chars)
-        messages = [{"role": "system", "content": prompts.SYSTEM_PROMPT}, *history]
+        messages = [{"role": "system", "content": system or prompts.SYSTEM_PROMPT}, *history]
         messages.append({"role": "user", "content": message})
         if model is None:
             has_code = any("```" in m["content"] for m in messages[1:])
@@ -210,36 +233,26 @@ class Assistant:
 
 
 def make_client(settings: Settings):
-    """Local Ollama, or a cloud provider's API (see turbo setup)."""
+    """Local Ollama only (provider "ollama"), or the free model chain
+    (router.py): your keyed services, then no-login services, then local
+    Ollama, asking before each switch."""
     def local() -> OllamaClient:
-        return OllamaClient(
+        client = OllamaClient(
             base_url=settings.ollama_url,
             timeout=settings.timeout_seconds,
             context_tokens=settings.context_tokens,
             max_context_tokens=settings.max_context_tokens,
             keep_alive=settings.keep_alive,
         )
+        if "localhost" in settings.ollama_url or "127.0.0.1" in settings.ollama_url:
+            client.http.trust_env = False  # never send local requests through a proxy
+        return client
 
-    if settings.is_cloud:
-        from .cloud import OpenAICompatClient
-        from .fallback import FallbackClient
+    if not settings.is_cloud:
+        return local()
+    from .router import ModelRouter
 
-        cloud = OpenAICompatClient(
-            provider=settings.provider,
-            api_key=settings.api_key,
-            base_url=settings.api_base or None,
-            timeout=min(settings.timeout_seconds, 180),
-            max_context_tokens=max(settings.max_context_tokens, 32768),
-        )
-        # Free-limit fallback: other free models, then local Ollama if installed.
-        return FallbackClient(cloud, local_factory=local)
-    return OllamaClient(
-        base_url=settings.ollama_url,
-        timeout=settings.timeout_seconds,
-        context_tokens=settings.context_tokens,
-        max_context_tokens=settings.max_context_tokens,
-        keep_alive=settings.keep_alive,
-    )
+    return ModelRouter(settings, local_factory=local)
 
 
 def _require(value: str | None, name: str) -> str:

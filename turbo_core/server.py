@@ -72,6 +72,11 @@ def make_handler(assistant: Assistant, settings: Settings) -> type[BaseHTTPReque
             "chat_model": settings.chat_model,
             "code_model": settings.code_model,
         }
+        if getattr(assistant.llm, "is_router", False):
+            # Free model chain: models are picked per service, nothing to install.
+            info.update(ollama=True, missing_models=[], backend=assistant.llm.active_label,
+                        private=assistant.llm.private)
+            return info
         try:
             installed = assistant.llm.list_models()
             info["ollama"] = True

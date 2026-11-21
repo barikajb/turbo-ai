@@ -158,6 +158,8 @@ class Manager:
         settings = self.assistant.settings
         done: list[str] = []
 
+        if getattr(self.assistant.llm, "is_router", False):
+            return self.finish(self.chain_report())
         if settings.is_cloud:
             return self.cloud_speed_report(status)
         if not status.get("reachable"):
@@ -229,6 +231,8 @@ class Manager:
             problems.append(status.get("backend_error") or
                             ("Ollama isn't running: start the Ollama app (or run `ollama serve`)"
                              if not settings.is_cloud else f"Can't reach {backend}: check your internet"))
+        elif getattr(self.assistant.llm, "is_router", False):
+            ok.extend(f"{label}: {state}" for label, state in self.assistant.llm.describe_chain())
         else:
             ok.append(f"{backend} is reachable")
             for role, key in (("chat", "chat_model_installed"), ("code", "code_model_installed")):
@@ -250,6 +254,22 @@ class Manager:
         else:
             lines.append("No problems found.")
         return self.finish("\n\n".join(lines))
+
+    def chain_report(self) -> str:
+        """Speed advice for the free model chain (router.py)."""
+        router = self.assistant.llm
+        rows = "\n".join(f"{n}. {label}: {state}" for n, (label, state) in enumerate(router.describe_chain(), 1))
+        if router.private:
+            return ("Private mode is on, so everything runs in Ollama on this computer. Speed depends on "
+                    "free RAM: under 4 GB TURBO picks qwen2.5-coder:1.5b, otherwise qwen2.5-coder:3b. "
+                    "Close big apps (browsers, OneDrive sync) to free RAM, or turn /private off.\n\n" + rows)
+        tips = ["TURBO uses free cloud services in this order (your computer's RAM and CPU don't matter):",
+                rows]
+        if not any(t.kind == "keyed" for t in router.tiers()):
+            tips.append("Fastest upgrade: /connect groq (free key, answers in about 1-3 seconds) or /login "
+                        "(free OpenRouter account in one click). The no-login services are slower and shared.")
+        tips.append("Selecting less code (just the part you need help with) makes every answer faster.")
+        return "\n\n".join(tips)
 
     def cloud_speed_report(self, status: dict) -> str:
         from .cloud import pick_models

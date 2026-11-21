@@ -11,9 +11,11 @@ cloned repository can't silently redirect TURBO.
 
 from __future__ import annotations
 
+import json
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 
 def turbo_home() -> Path:
@@ -86,6 +88,14 @@ class Settings:
     # Conversation history is kept in memory for the session only, unless
     # this is turned on (TURBO_SAVE_HISTORY=1), which saves it to db_path.
     save_history: bool = False
+    # Keys for the free cloud tiers (from ~/.turbo/config.json or env vars).
+    openrouter_api_key: str = field(default="", repr=False)
+    groq_api_key: str = field(default="", repr=False)
+    gemini_api_key: str = field(default="", repr=False)
+    # /private: never send anything to a cloud model, use local Ollama only.
+    private_mode: bool = False
+    proxy: str = field(default="", repr=False)
+    ollama_model: str = ""  # local model override (else picked by free RAM)
 
     @property
     def is_cloud(self) -> bool:
@@ -93,13 +103,21 @@ class Settings:
 
     @classmethod
     def from_env(cls, dotenv: bool = True) -> "Settings":
+        """Settings from env vars, ~/.turbo/.env and ~/.turbo/config.json.
+        dotenv=False reads env vars only (used by tests)."""
         if dotenv:
             load_dotenv()
+        config = ConfigManager().load() if dotenv else ConfigManager.env_overrides({})
         defaults = cls()
         db_path = os.environ.get("TURBO_DB_PATH", "").strip()
-        provider = os.environ.get("TURBO_PROVIDER", defaults.provider).strip().lower() or "ollama"
+        # No provider chosen: "auto", the free chain that works with no login.
+        provider = os.environ.get("TURBO_PROVIDER", "").strip().lower() or             str(config.get("preferred_mode") or "auto").lower()
+        groq_key = config.get("groq_api_key", "")
+        if not groq_key and provider == "groq":
+            groq_key = os.environ.get("TURBO_API_KEY", "").strip()  # set up by `turbo setup`
         return cls(
-            ollama_url=os.environ.get("TURBO_OLLAMA_URL", defaults.ollama_url).rstrip("/"),
+            ollama_url=(os.environ.get("TURBO_OLLAMA_URL", "").strip() or config.get("ollama_url")
+                        or defaults.ollama_url).rstrip("/"),
             chat_model=os.environ.get("TURBO_CHAT_MODEL", defaults.chat_model),
             code_model=os.environ.get("TURBO_CODE_MODEL", defaults.code_model),
             timeout_seconds=_int_env("TURBO_TIMEOUT", defaults.timeout_seconds),
@@ -116,6 +134,12 @@ class Settings:
             api_key=_api_key(provider),
             api_base=os.environ.get("TURBO_API_BASE", "").strip(),
             save_history=os.environ.get("TURBO_SAVE_HISTORY", "").strip().lower() in ("1", "true", "yes", "on"),
+            openrouter_api_key=config.get("openrouter_api_key", ""),
+            groq_api_key=groq_key,
+            gemini_api_key=config.get("gemini_api_key", ""),
+            private_mode=_truthy(config.get("private_mode")),
+            proxy=config.get("proxy", ""),
+            ollama_model=os.environ.get("TURBO_OLLAMA_MODEL", "").strip() or config.get("ollama_model", ""),
         )
 
 
@@ -155,3 +179,101 @@ def save_setting(key: str, value: str, path: Path | None = None) -> Path:
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     os.environ[key] = value
     return path
+
+
+def _truthy(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    return str(value or "").strip().lower() in ("1", "true", "yes", "on")
+
+
+class ConfigManager:
+    """~/.turbo/config.json: keys and preferences saved by /login, /connect
+    and /private.
+
+    Environment variables win over the file when they're set:
+    OPENROUTER_API_KEY, GROQ_API_KEY, GEMINI_API_KEY, HTTPS_PROXY / HTTP_PROXY
+    (and TURBO_PRIVATE, TURBO_PROXY). On macOS/Linux the file is made
+    readable only by you (chmod 600). On Windows it sits in your user folder,
+    which other accounts can't read by default.
+    """
+
+    KEYS = ("openrouter_api_key", "groq_api_key", "gemini_api_key", "preferred_mode", "private_mode",
+            "proxy", "ollama_url", "ollama_model")
+    SECRET_KEYS = ("openrouter_api_key", "groq_api_key", "gemini_api_key")
+    ENV = {
+        "openrouter_api_key": ("OPENROUTER_API_KEY",),
+        "groq_api_key": ("GROQ_API_KEY",),
+        "gemini_api_key": ("GEMINI_API_KEY",),
+        "proxy": ("TURBO_PROXY", "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"),
+        "private_mode": ("TURBO_PRIVATE",),
+    }
+
+    def __init__(self, path: Path | str | None = None):
+        self.path = Path(path) if path else turbo_home() / "config.json"
+
+    def read_file(self) -> dict[str, Any]:
+        """What's saved in the file (no environment overrides)."""
+        if not self.path.is_file():
+            return {}
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8") or "{}")
+        except (OSError, ValueError):
+            return {}
+        return {k: v for k, v in data.items() if k in self.KEYS} if isinstance(data, dict) else {}
+
+    def load(self) -> dict[str, Any]:
+        return self.env_overrides(self.read_file())
+
+    @classmethod
+    def env_overrides(cls, values: dict[str, Any]) -> dict[str, Any]:
+        merged = dict(values)
+        for key, names in cls.ENV.items():
+            for name in names:
+                value = os.environ.get(name, "").strip()
+                if value:
+                    merged[key] = value
+                    break
+        return merged
+
+    def save(self, **changes: Any) -> Path:
+        """Update some values (None removes one) and write the file."""
+        unknown = set(changes) - set(self.KEYS)
+        if unknown:
+            raise ValueError(f"Unknown config setting: {', '.join(sorted(unknown))}")
+        data = self.read_file()
+        for key, value in changes.items():
+            if value is None or value == "":
+                data.pop(key, None)
+            else:
+                if isinstance(value, str) and ("\n" in value or "\r" in value):
+                    raise ValueError("Config values can't contain line breaks.")
+                data[key] = value
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_suffix(".tmp")
+        # Create the file private from the start, then swap it into place.
+        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+        fd = os.open(tmp, flags, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(data, handle, indent=2, sort_keys=True)
+            handle.write("\n")
+        os.replace(tmp, self.path)
+        if os.name != "nt":
+            try:
+                os.chmod(self.path, 0o600)
+            except OSError:
+                pass
+        return self.path
+
+    def masked(self) -> dict[str, str]:
+        """Key status for display: 'sk-or-v1-…a1b2' or 'not set'."""
+        values = self.load()
+        return {key: mask_key(values.get(key, "")) for key in self.SECRET_KEYS}
+
+
+def mask_key(key: str) -> str:
+    if not key:
+        return "not set"
+    if len(key) <= 12:
+        return "set (" + "•" * 6 + ")"
+    return f"{key[:4]}…{key[-4:]}"

@@ -262,6 +262,10 @@ class Builder:
         target = self.resolve(filepath)
         if not target.is_file():
             raise BuildError(f"{filepath} doesn't exist.")
+        try:
+            self.assistant.guard_file(target)
+        except ValueError as error:  # on the never-send list
+            raise BuildError(str(error)) from None
         lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
         shown = lines[:MAX_READ_LINES]
         text = "\n".join(f"{n:>4}  {line}" for n, line in enumerate(shown, 1))

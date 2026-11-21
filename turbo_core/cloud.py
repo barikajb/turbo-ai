@@ -27,6 +27,7 @@ from .llm import (
     LLMInputTooLarge,
     LLMModelNotFound,
     LLMRateLimited,
+    LLMServerError,
     LLMTimeout,
 )
 
@@ -67,6 +68,8 @@ CHAT_PREFERENCE = [r"gpt-oss-20b", r"gpt-oss", r"llama.*(8b|instant)", r"gemini-
 
 
 def provider_label(provider: str) -> str:
+    if provider == "auto":
+        return "free model chain"
     return PROVIDERS.get(provider, {}).get("label", provider)
 
 
@@ -151,11 +154,19 @@ class OpenAICompatClient:
         max_context_tokens: int = 32768,
         retries: int = 1,
         session: requests.Session | None = None,
+        anonymous: bool = False,
+        label: str | None = None,
+        extra_headers: dict[str, str] | None = None,
+        proxy: str = "",
     ):
-        if not api_key:
+        # anonymous=True: a free service that needs no key (sends no Authorization
+        # header, or "Bearer anonymous" when given as the key).
+        if not api_key and not anonymous:
             raise LLMAuthError(f"No API key for {provider_label(provider)}. Run: turbo setup")
         self.provider = provider
-        self.label = provider_label(provider)
+        self.label = label or provider_label(provider)
+        self.anonymous = anonymous
+        self.extra_headers = dict(extra_headers or {})
         self.base_url = (base_url or PROVIDERS.get(provider, {}).get("base_url", "")).rstrip("/")
         if not self.base_url:
             raise ValueError(f"Unknown provider {provider!r}. Set TURBO_API_BASE or run turbo setup.")
@@ -165,6 +176,8 @@ class OpenAICompatClient:
         self.context_tokens = max_context_tokens  # reported by /status
         self.retries = retries
         self.http = session or requests.Session()
+        if proxy:
+            self.http.proxies.update({"http": proxy, "https": proxy})
         self.last_done_reason: str | None = None
         self.is_cloud = True
         self.limits: dict[str, dict[str, Any]] = {}  # per model, from response headers
@@ -284,7 +297,10 @@ class OpenAICompatClient:
     # ---- HTTP ------------------------------------------------------------------------
 
     def _headers(self) -> dict[str, str]:
-        return {"Authorization": f"Bearer {self._api_key}", "Content-Type": "application/json"}
+        headers = {"Content-Type": "application/json", **self.extra_headers}
+        if self._api_key:
+            headers["Authorization"] = f"Bearer {self._api_key}"
+        return headers
 
     def _get(self, path: str) -> requests.Response:
         try:
@@ -376,6 +392,8 @@ class OpenAICompatClient:
                                    "Or switch to another model with /model; limits are per model.")
             error.model, error.retry_after = model, wait
             raise error
+        if status >= 500:
+            raise LLMServerError(f"{self.label} is having problems right now (HTTP {status}).")
         raise LLMBadResponse(f"{self.label} returned HTTP {status}: {detail}")
 
     def _json(self, response: requests.Response) -> dict[str, Any]:
