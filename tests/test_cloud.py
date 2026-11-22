@@ -123,6 +123,34 @@ class ClientTests(unittest.TestCase):
             c.unload("m")
 
 
+class FreeLimitQuirkTests(unittest.TestCase):
+    """Found by benchmarking real services (v0.7.0)."""
+
+    OTPM = {"error": {"message": "Request too large for model `qwen/qwen3.8-27b` in organization `org_x` "
+                                 "service tier `on_demand` on output tokens per minute (OTPM): Limit 1000, "
+                                 "Requested 1200. The request's expected output tokens exceed the limit."}}
+
+    def test_output_cap_retries_shorter_and_is_remembered(self):
+        c, session = client()
+        ok = response(body={"choices": [{"message": {"content": "fine"}, "finish_reason": "stop"}]})
+        session.post.side_effect = [response(429, self.OTPM), ok, ok]
+        self.assertEqual(c.chat([{"role": "user", "content": "q"}], model="m", max_tokens=1200), "fine")
+        sent = [call.kwargs["json"].get("max_tokens") for call in session.post.call_args_list]
+        self.assertEqual(sent, [1200, 1000])
+        self.assertNotIn("limit_tokens", c.limits.get("m", {}))  # not mistaken for an input limit
+        c.chat([{"role": "user", "content": "q"}], model="m", max_tokens=1200)
+        self.assertEqual(session.post.call_args.kwargs["json"]["max_tokens"], 1000)  # remembered
+
+    def test_retry_time_from_error_body(self):
+        c, session = client()
+        session.post.return_value = response(429, {"error": {
+            "message": "Your free token allowance has been reached. Please retry in 3600 seconds.",
+            "retry_after": 3600}})
+        with self.assertRaises(cloud.LLMRateLimited) as caught:
+            c.chat([{"role": "user", "content": "q"}], model="m")
+        self.assertEqual(caught.exception.retry_after, 3600)
+
+
 class CostSafetyTests(unittest.TestCase):
     def test_openrouter_only_free_models(self):
         ids = ["meta/llama-3.3-70b", "qwen/qwen3-coder:free", "openai/gpt-4o", "google/gemma:free"]

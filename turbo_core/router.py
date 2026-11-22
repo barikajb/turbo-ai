@@ -81,8 +81,9 @@ class TierSpec:
 
 TIERS: list[TierSpec] = [
     TierSpec("groq", "Groq", "https://api.groq.com/openai/v1",
-             {"code": ["qwen/qwen3-32b", "llama-3.3-70b-versatile"],
-              "chat": ["llama-3.3-70b-versatile", "qwen/qwen3-32b"]},
+             # Used only if Groq's model list can't be fetched (it's normally ranked live).
+             {"code": ["openai/gpt-oss-120b", "openai/gpt-oss-20b"],
+              "chat": ["openai/gpt-oss-20b", "openai/gpt-oss-120b"]},
              kind="keyed", key_field="groq_api_key", note="your free key"),
     TierSpec("openrouter", "OpenRouter", "https://openrouter.ai/api/v1",
              {"code": ["openrouter/free"], "chat": ["openrouter/free"]},
@@ -183,6 +184,7 @@ class ModelRouter:
         self.last_done_reason: str | None = None
         self.context_tokens = getattr(settings, "max_context_tokens", 16384)
         self._clients: dict[str, Any] = {}
+        self._model_lists: dict[str, tuple[list[str], float]] = {}
         self._local: tuple[Any, list[str], float] | None = None
 
     # ---- setup -----------------------------------------------------------------------
@@ -220,12 +222,32 @@ class ModelRouter:
 
     def _models(self, tier: TierSpec, role: str) -> list[str]:
         models = list(tier.models.get(role, []))
+        if tier.name == "groq":
+            # Groq retires models often: rank what it offers today instead.
+            from .cloud import rank_models
+
+            live = self._live_models(tier)
+            if live:
+                models = rank_models(tier.name, live, role)[:3]
         settings = self._settings()
         if getattr(settings, "provider", "") == tier.name:
             # The models picked in `turbo setup` come first.
             mine = settings.code_model if role == "code" else settings.chat_model
             if mine:
                 models = [mine] + [m for m in models if m != mine]
+        return models
+
+    def _live_models(self, tier: TierSpec) -> list[str]:
+        """The service's current model list, checked at most every 30 minutes."""
+        now = self.clock()
+        cached = self._model_lists.get(tier.name)
+        if cached and now - cached[1] < 1800:
+            return cached[0]
+        try:
+            models = list(self.client(tier).list_models())
+        except (LLMError, AttributeError, TypeError):
+            models = []
+        self._model_lists[tier.name] = (models, now)
         return models
 
     def _default_client(self, tier: TierSpec, key: str):

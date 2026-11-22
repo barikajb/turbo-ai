@@ -98,6 +98,21 @@ class ChainOrderTests(RouterTestCase):
         self.assertEqual((first.tier.name, first.model), ("groq", "qwen/qwen3.8-27b"))
 
 
+class LiveModelListTests(RouterTestCase):
+    def test_groq_models_come_from_its_live_list(self):
+        router = self.make(groq_api_key="gsk_abc")
+        self.client("groq").list_models = lambda: ["openai/gpt-oss-20b", "qwen/qwen3.8-27b", "whisper-large-v3"]
+        groq = router.tiers()[0]
+        self.assertEqual(router._models(groq, "code")[0], "qwen/qwen3.8-27b")
+        self.assertEqual(router._models(groq, "chat")[0], "openai/gpt-oss-20b")
+        self.assertNotIn("whisper-large-v3", router._models(groq, "chat"))
+
+    def test_static_list_if_listing_fails(self):
+        router = self.make(groq_api_key="gsk_abc")
+        groq = router.tiers()[0]
+        self.assertEqual(router._models(groq, "code"), groq.models["code"])
+
+
 class FailoverTests(RouterTestCase):
     def test_429_asks_with_estimates_instead_of_switching(self):
         router = self.make()

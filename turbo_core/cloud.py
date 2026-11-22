@@ -26,6 +26,7 @@ from .llm import (
     LLMError,
     LLMInputTooLarge,
     LLMModelNotFound,
+    LLMOutputLimit,
     LLMRateLimited,
     LLMServerError,
     LLMTimeout,
@@ -181,6 +182,7 @@ class OpenAICompatClient:
         self.last_done_reason: str | None = None
         self.is_cloud = True
         self.limits: dict[str, dict[str, Any]] = {}  # per model, from response headers
+        self.output_caps: dict[str, int] = {}  # per model: most answer tokens allowed per minute
 
     def __repr__(self) -> str:  # never show the key
         return f"OpenAICompatClient(provider={self.provider!r}, base_url={self.base_url!r})"
@@ -206,7 +208,8 @@ class OpenAICompatClient:
             "stream": stream,
         }
         if max_tokens:
-            payload["max_tokens"] = max_tokens
+            cap = self.output_caps.get(model)
+            payload["max_tokens"] = min(max_tokens, cap) if cap else max_tokens
         if tools:
             payload["tools"] = tools
         return payload
@@ -310,7 +313,8 @@ class OpenAICompatClient:
         self._raise_for_status(response, model=None)
         return response
 
-    def _post(self, path: str, payload: dict, model: str, stream: bool = False) -> requests.Response:
+    def _post(self, path: str, payload: dict, model: str, stream: bool = False,
+              retried: bool = False) -> requests.Response:
         attempt = 0
         while True:
             try:
@@ -327,7 +331,16 @@ class OpenAICompatClient:
                 raise LLMConnectionError(
                     f"Can't reach {self.label}. Check your internet connection.") from error
         self._record_limits(model, response)
-        self._raise_for_status(response, model)
+        try:
+            self._raise_for_status(response, model)
+        except LLMOutputLimit as error:
+            # Some free models cap answer length per minute (Groq's OTPM). That's not
+            # about the user's code: just ask for a shorter maximum and try once more.
+            wanted = payload.get("max_tokens")
+            if error.limit and wanted and wanted > error.limit and not retried:
+                self.output_caps[model] = error.limit
+                return self._post(path, {**payload, "max_tokens": error.limit}, model, stream, retried=True)
+            raise
         return response
 
     def _record_limits(self, model: str, response: requests.Response) -> None:
@@ -361,6 +374,13 @@ class OpenAICompatClient:
         if status < 400:
             return
         detail = _error_detail(response)
+        if status in (413, 400, 429) and re.search(r"output tokens per minute|OTPM", detail, re.IGNORECASE):
+            # "Request too large ... on output tokens per minute (OTPM): Limit 1000, Requested 1200"
+            sizes = re.search(r"Limit\s+(\d+),\s*Requested\s+(\d+)", detail)
+            error = LLMOutputLimit(f"{model} on {self.label} can write at most "
+                                   f"{sizes.group(1) if sizes else 'a few hundred'} tokens a minute.")
+            error.limit = int(sizes.group(1)) if sizes else None
+            raise error
         if status in (413, 400, 429):
             # "Request too large ... tokens per minute (TPM): Limit 8000, Requested 9200"
             sizes = re.search(r"Limit\s+(\d+),\s*Requested\s+(\d+)", detail)
@@ -382,6 +402,8 @@ class OpenAICompatClient:
             raise LLMInputTooLarge(f"That's too much text for {model}. Select less code or run /clear.")
         if status == 429:
             wait = parse_duration(response.headers.get("retry-after"))
+            if wait is None:
+                wait = _body_retry_after(response, detail)
             if wait is None:
                 info = self.limits.get(model, {})
                 waits = [info.get("reset_requests") if info.get("remaining_requests") == 0 else None,
@@ -458,3 +480,24 @@ def _human_seconds(value: Any) -> str:
     if seconds < 5400:
         return f"{seconds / 60:.0f} minutes"
     return f"{seconds / 3600:.1f} hours"
+
+
+def _body_retry_after(response: requests.Response, detail: str) -> float | None:
+    """Retry time some services put in the error body instead of a header:
+    {"error": {"retry_after": 3600}} or "... retry in 3600 seconds"."""
+    try:
+        data = response.json()
+    except ValueError:
+        data = None
+    if isinstance(data, dict):
+        error = data.get("error") if isinstance(data.get("error"), dict) else data
+        for key in ("retry_after", "retryAfter", "retry_after_seconds"):
+            value = parse_duration(error.get(key)) if isinstance(error, dict) else None
+            if value is not None:
+                return value
+    match = re.search(r"(?:retry|try again) (?:in|after) (\d+(?:\.\d+)?)\s*(seconds?|secs?|s|minutes?|mins?|m)\b",
+                      detail, re.IGNORECASE)
+    if match:
+        number = float(match.group(1))
+        return number * 60 if match.group(2).lower().startswith("m") else number
+    return None

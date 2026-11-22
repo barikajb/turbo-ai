@@ -52,6 +52,12 @@ class LLMRateLimited(LLMError):
     pass
 
 
+class LLMOutputLimit(LLMRateLimited):
+    """The model may only write so many tokens a minute (e.g. Groq's OTPM). .limit has the number."""
+
+    limit: int | None = None
+
+
 class LLMServerError(LLMBadResponse):
     """The provider had a problem on its side (HTTP 5xx). Worth trying elsewhere."""
 
