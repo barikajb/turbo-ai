@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import html
 import queue
+import re
 import threading
 import time
 from pathlib import Path
@@ -70,6 +71,26 @@ KEYS = {
 }
 
 
+# A SEARCH/REPLACE edit (coder.py), finished or still streaming in.
+_EDIT_BLOCK = re.compile(r"<{5,9} ?SEARCH.*?(?:>{5,9} ?REPLACE[^\n]*|\Z)", re.DOTALL)
+
+
+def for_display(text: str) -> str:
+    """Show SEARCH/REPLACE edits as code blocks. As plain Markdown their
+    indentation is lost and the >>>>>>> marker turns into quote bars."""
+    if "SEARCH" not in text:
+        return text
+    parts, pos = [], 0
+    for match in _EDIT_BLOCK.finditer(text):
+        if text[:match.start()].count("```") % 2 == 1:
+            continue  # already inside a code block
+        parts.append(text[pos:match.start()])
+        parts.append("```text\n" + match.group(0).rstrip("\n") + "\n```")
+        pos = match.end()
+    parts.append(text[pos:])
+    return "".join(parts)
+
+
 class Cancelled(Exception):
     pass
 
@@ -98,7 +119,7 @@ class _StreamView:
         # full answer is printed once it's done.
         room = max(5, options.max_height - 2)
         lines = self.text.splitlines()
-        body = Markdown(self.text) if len(lines) <= room else Text("\n".join(lines[-room:]))
+        body = Markdown(for_display(self.text)) if len(lines) <= room else Text("\n".join(lines[-room:]))
         yield Group(body, self.spinner)
 
 
@@ -146,11 +167,11 @@ def stream_call(console: Console, call: Callable[[Callable[[str], None]], Any], 
     except KeyboardInterrupt:
         cancel.set()
         if view.text.strip():
-            console.print(Markdown(view.text))
+            console.print(Markdown(for_display(view.text)))
         console.print(Text("(stopped)", style=DIM))
         return None, view.text
     if view.text.strip():
-        console.print(Markdown(view.text.strip()))
+        console.print(Markdown(for_display(view.text.strip())))
     return outcome.get("result"), view.text
 
 
@@ -321,7 +342,7 @@ class ChatUI:
         self.console.print(Text(text, style=style))
 
     def markdown(self, text: str) -> None:
-        self.console.print(Markdown(text))
+        self.console.print(Markdown(for_display(text)))
 
     def show_diff(self, diff: str) -> None:
         from rich.syntax import Syntax
@@ -794,7 +815,10 @@ class ChatUI:
 
         rows = report()
         if not rows:
-            self.note("  Free limits: shown here after your first question.")
+            if self.router is not None:
+                self.note("  Free limits: TURBO tells you if a service reaches its limit, and asks what to do.")
+            else:
+                self.note("  Free limits: shown here after your first question.")
             return
         table = Table(box=None, padding=(0, 2), header_style=DIM)
         for column in ("model", "requests left today", "tokens left this minute", "status"):

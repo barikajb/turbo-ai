@@ -71,11 +71,16 @@ class BuildError(ValueError):
     pass
 
 
+# Names like somefile.txt or your_script.py in a summary are examples, not missing files.
+EXAMPLE_NAME = re.compile(r"^(some|sample|example|your|my|foo|bar|input|output|path|file|name)[\w-]*$")
+
+
 class Builder:
     """One project workspace, with its own build conversation."""
 
     def __init__(self, assistant, workspace: Path, ui, auto: bool = False, max_steps: int = MAX_STEPS):
         self.assistant = assistant
+        self.commands_run: list[str] = []
         self.workspace = Path(workspace).resolve()
         self.ui = ui
         self.auto = auto
@@ -159,6 +164,8 @@ class Builder:
             summary))
         missing = []
         for name in sorted(names):
+            if any(name in command for command in self.commands_run) or EXAMPLE_NAME.match(Path(name).stem.lower()):
+                continue  # used by a command it ran (e.g. a temporary sample), or just an example name
             candidates = [self.workspace / name] + list(self.workspace.rglob(Path(name).name))
             if not any(c.is_file() for c in candidates):
                 missing.append(name)
@@ -292,6 +299,7 @@ class Builder:
             return {"error": "Refused: this command could damage files outside the project."}
         if not self.auto and not self.ui.confirm(f"Run: {command}", default=True):
             return {"declined": True, "note": "The user chose not to run it."}
+        self.commands_run.append(command)
         result = self.ui.wait(lambda: run_command(command, self.workspace), f"Running {command[:50]}")
         mark = "✔" if result["exit_code"] == 0 else "✗"
         style = "green" if result["exit_code"] == 0 else "yellow"

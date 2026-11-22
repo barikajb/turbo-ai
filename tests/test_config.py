@@ -43,7 +43,7 @@ class SettingsTests(unittest.TestCase):
     def test_defaults(self):
         with mock.patch.dict(os.environ, HOME_VARS, clear=True):
             settings = Settings.from_env(dotenv=False)
-        self.assertEqual(settings.ollama_url, "http://localhost:11434")
+        self.assertEqual(settings.ollama_url, "http://127.0.0.1:11434")  # not localhost: slow on Windows
         self.assertEqual(settings.host, "127.0.0.1")
         self.assertEqual(settings.token, "")
         self.assertTrue(settings.db_path.is_absolute())

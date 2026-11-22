@@ -207,7 +207,8 @@ def parse_edits(reply: str) -> list[Edit]:
     edits = []
     for match in BLOCK.finditer(reply):
         path = match.group("path").strip().strip("`*").strip()
-        path = re.sub(r"^(?:File|Path|In)\s*:?\s*", "", path, flags=re.IGNORECASE).strip()
+        # "File: app.py" / "Path: app.py" / "In app.py" labels (but not the "in" of inventory.py)
+        path = re.sub(r"^(?:(?:File|Path)\s*:\s*|(?:File|Path|In)\s+)", "", path, flags=re.IGNORECASE).strip()
         if not path:
             continue
         search = match.group("search")
@@ -347,7 +348,10 @@ def plan_edits(edits: list[Edit], root: Path, guard: Callable[[Path], None] | No
         current = contents[path]
         if current is None:
             if edit.search.strip():
-                problems.append(f"{edit.path}: file doesn't exist. Use an empty SEARCH to create it.")
+                similar = _similar_files(root, edit.path)
+                hint = (f" Did you mean {' or '.join(similar)}? Use that exact path." if similar else
+                        " Use an empty SEARCH only to create a new file.")
+                problems.append(f"{edit.path}: file doesn't exist.{hint}")
                 continue
             contents[path] = edit.replace + ("" if edit.replace.endswith("\n") else "\n")
             continue
@@ -483,3 +487,16 @@ class RepairSession:
             return False
         result.steps += 1
         return True
+
+
+def _similar_files(root: Path, wanted: str, limit: int = 2) -> list[str]:
+    """Existing project files whose names look like wanted (for a mistyped path)."""
+    files = []
+    for path in root.rglob("*"):
+        if len(files) > 2000:
+            break
+        if path.is_file() and not any(part in IGNORED_DIRS for part in path.relative_to(root).parts):
+            files.append(path.relative_to(root).as_posix())
+    names = {Path(f).name: f for f in files}
+    close = difflib.get_close_matches(Path(wanted).name, list(names), n=limit, cutoff=0.6)
+    return [names[name] for name in close]

@@ -61,7 +61,8 @@ def _int_env(name: str, default: int) -> int:
 
 @dataclass(frozen=True)
 class Settings:
-    ollama_url: str = "http://localhost:11434"
+    # 127.0.0.1, not "localhost": on Windows that tries IPv6 first and adds ~2s to every request.
+    ollama_url: str = "http://127.0.0.1:11434"
     # Small, fast defaults; switch with /model or TURBO_*_MODEL.
     chat_model: str = "llama3.2:3b"
     code_model: str = "qwen2.5-coder:3b"

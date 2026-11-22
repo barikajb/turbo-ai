@@ -65,7 +65,7 @@ class LLMServerError(LLMBadResponse):
 class OllamaClient:
     def __init__(
         self,
-        base_url: str = "http://localhost:11434",
+        base_url: str = "http://127.0.0.1:11434",
         timeout: float = 300,
         context_tokens: int = 4096,
         max_context_tokens: int = 16384,
@@ -73,7 +73,8 @@ class OllamaClient:
         retries: int = 1,
         session: requests.Session | None = None,
     ):
-        self.base_url = base_url.rstrip("/")
+        # "localhost" can cost ~2s per request on Windows (IPv6 tried first).
+        self.base_url = base_url.rstrip("/").replace("://localhost:", "://127.0.0.1:")
         self.timeout = timeout
         self.context_tokens = context_tokens
         self.max_context_tokens = max(max_context_tokens, context_tokens)
