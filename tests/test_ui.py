@@ -312,7 +312,7 @@ class RouterUiTests(unittest.TestCase):
         chat = self.make_ui()
         chat.handle_command("/status")
         text = output(chat.console)
-        for expected in ("Kilo", "Pollinations", "LLM7", "not set (/login)", "No login yet"):
+        for expected in ("Kilo", "Ollama on this computer", "not set (/login)", "No login yet"):
             self.assertIn(expected, text)
 
     def test_keys_are_masked(self):

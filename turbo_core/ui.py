@@ -248,7 +248,7 @@ class ChatUI:
         self.console.print(line)
         if not router.private and not any(t.kind == "keyed" for t in router.tiers()):
             self.console.print(Text(
-                "  i No login yet: free no-login services may log prompts (TURBO hides secrets and personal "
+                "  i No login yet: the free no-login service (Kilo) may log prompts (TURBO hides secrets and personal "
                 "details first). /login adds a free account in one click; /private keeps everything local.",
                 style=DIM))
         if router.private and not router.candidates("code"):

@@ -6,9 +6,7 @@ The chain, best first (tiers without a key are skipped):
     2. OpenRouter      1-click free key (/login)                   model "openrouter/free"
     3. Gemini          optional free key (/connect), off by default; takes very large prompts
     4. Kilo            no login needed                             ~200 requests/hour
-    5. Pollinations    no login needed
-    6. LLM7            no login needed                             small allowance
-    7. Local Ollama    on this computer, private, uses RAM
+    5. Local Ollama    on this computer, private, uses RAM
 
 So TURBO works right after `pip install`, with nothing to set up, and a
 free login makes it faster and more private. In /private mode only local
@@ -94,11 +92,9 @@ TIERS: list[TierSpec] = [
     TierSpec("kilo", "Kilo", "https://api.kilo.ai/api/gateway",
              {"code": ["kilo-auto/free"], "chat": ["kilo-auto/free"]},
              anonymous_key="anonymous", note="free, no login"),
-    TierSpec("pollinations", "Pollinations", "https://text.pollinations.ai/openai",
-             {"code": ["openai"], "chat": ["openai"]}, note="free, no login"),
-    TierSpec("llm7", "LLM7", "https://api.llm7.io/v1",
-             {"code": ["default"], "chat": ["default"]}, note="free, no login, small allowance"),
 ]
+# Pollinations and LLM7 were dropped after benchmarking (v0.7.0): Pollinations took ~45s an
+# answer and often failed; LLM7's no-login allowance ran out after a few requests for ~18 hours.
 TIER_BY_NAME = {tier.name: tier for tier in TIERS}
 LOCAL = TierSpec("local", "Ollama on this computer", "", {}, kind="local")
 

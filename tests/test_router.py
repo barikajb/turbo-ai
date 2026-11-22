@@ -78,7 +78,7 @@ class RouterTestCase(unittest.TestCase):
 class ChainOrderTests(RouterTestCase):
     def test_no_keys_uses_the_no_login_services(self):
         router = self.make()
-        self.assertEqual([t.name for t in router.tiers()], ["kilo", "pollinations", "llm7"])
+        self.assertEqual([t.name for t in router.tiers()], ["kilo"])
         self.assertEqual(router.chat([{"role": "user", "content": "hi"}], "chat-model"), "answer from kilo")
 
     def test_keyed_services_come_first(self):
@@ -122,29 +122,27 @@ class FailoverTests(RouterTestCase):
         decision = caught.exception.decision
         self.assertIn("Kilo", decision.message)
         kinds = [(o.kind, o.tier or o.backend) for o in decision.options]
-        self.assertEqual(kinds[0], ("switch", "pollinations"))
-        self.assertIn(("switch", "local"), kinds)
+        self.assertEqual(kinds[0], ("switch", "local"))
         self.assertIn(("wait", "kilo"), kinds)
         self.assertEqual(kinds[-1], ("cancel", "cloud"))
         self.assertTrue(all(o.estimate_seconds > 0 for o in decision.options if o.kind != "cancel"))
 
     def test_choice_is_remembered_until_the_limit_resets(self):
-        router = self.make()
-        self.client("kilo").replies = [rate_limited(60)]
+        router = self.make(openrouter_api_key="sk-or-v1-abc")
+        self.client("openrouter").replies = [rate_limited(60)]
         call = lambda: router.chat([{"role": "user", "content": "hi"}], "chat-model")  # noqa: E731
         asked = []
         answer = run_with_choices(call, router, lambda d: asked.append(d) or d.options[0], lambda s, m: None)
-        self.assertEqual(answer, "answer from pollinations")
+        self.assertEqual(answer, "answer from kilo")
         self.assertEqual(len(asked), 1)
-        self.assertEqual(call(), "answer from pollinations")  # no second question
+        self.assertEqual(call(), "answer from kilo")          # no second question
         self.now += 61
-        self.assertEqual(call(), "answer from kilo")          # back to the first choice
+        self.assertEqual(call(), "answer from openrouter")    # back to the first choice
         self.assertIn("back to", router.last_route_note)
 
     def test_cloud_429_falls_back_to_local_ollama(self):
         router = self.make()
-        for name in ("kilo", "pollinations", "llm7"):
-            self.client(name).replies = [rate_limited()]
+        self.client("kilo").replies = [rate_limited()]
         call = lambda: router.chat([{"role": "user", "content": "hi"}], "code-model")  # noqa: E731
         picks = []
 
@@ -179,8 +177,7 @@ class FailoverTests(RouterTestCase):
 
     def test_nothing_left_suggests_login(self):
         router = self.make(local=False)
-        for name in ("kilo", "pollinations", "llm7"):
-            self.client(name).replies = [rate_limited(5000)]
+        self.client("kilo").replies = [rate_limited(5000)]
         call = lambda: router.chat([{"role": "user", "content": "hi"}], "chat-model")  # noqa: E731
         decisions = []
         with self.assertRaises(RequestCancelled):
@@ -190,12 +187,12 @@ class FailoverTests(RouterTestCase):
         self.assertIn("/login", decisions[-1].advice)
 
     def test_choose_by_id_for_vs_code(self):
-        router = self.make()
-        self.client("kilo").replies = [rate_limited()]
+        router = self.make(openrouter_api_key="sk-or-v1-abc")
+        self.client("openrouter").replies = [rate_limited()]
         with self.assertRaises(LimitReached) as caught:
             router.chat([{"role": "user", "content": "hi"}], "chat-model")
         option = router.choose(caught.exception.decision.id, 0)
-        self.assertEqual(option.tier, "pollinations")
+        self.assertEqual(option.tier, "kilo")
 
 
 class PrivacyTests(RouterTestCase):

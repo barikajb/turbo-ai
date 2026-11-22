@@ -54,9 +54,7 @@ TURBO sends each request to the first free service that's available:
 | 2 | OpenRouter | free 1-click login (`turbo login`) | model `openrouter/free`: free models only |
 | 3 | Google Gemini | free key (optional, off by default) | only if you connect it; takes very large prompts |
 | 4 | Kilo | nothing | about 200 requests an hour |
-| 5 | Pollinations | nothing | |
-| 6 | LLM7 | nothing | small allowance |
-| 7 | Ollama on your computer | Ollama installed | private; picks `qwen2.5-coder:1.5b` when under 4 GB RAM is free, else `:3b` (`ollama_model` in config to choose) |
+| 5 | Ollama on your computer | Ollama installed | private; picks `qwen2.5-coder:1.5b` when under 4 GB RAM is free, else `:3b` (`ollama_model` in config to choose) |
 
 Services you haven't connected are skipped. `/status` shows the chain, which service is
 answering, your keys (masked) and free RAM.
@@ -65,11 +63,11 @@ answering, your keys (masked) and free RAM.
 **asks you first**, with estimated times. It never switches silently:
 
 ```
-⚠ Kilo (kilo-auto/free) reached its free limit (resets in about 40s).
-  1. Continue now with Pollinations (openai) - free, no login; may log prompts   ~6s to finish
-  2. Continue now with LLM7 (default) - free, no login; may log prompts           ~6s to finish
+⚠ Groq (qwen/qwen3.8-27b) reached its free limit (resets in about 40s).
+  1. Continue now with OpenRouter (openrouter/free)                               ~3s to finish
+  2. Continue now with Kilo (kilo-auto/free) - free, no login; may log prompts    ~6s to finish
   3. Continue now with qwen2.5-coder:3b on this computer (...)                    ~25s to finish
-  4. Wait for Kilo                                                                ~46s to finish
+  4. Wait for Groq                                                                ~43s to finish
   5. Cancel
 Continue? Choose 1-5 [1]:
 ```
@@ -90,7 +88,7 @@ suggests `/login` or `/connect`, which have their own free limits.
   `credentials.json`, `secrets/` and similar are always blocked.
 - **`/private`**: everything runs in local Ollama and nothing is sent anywhere.
   `/private on --save` keeps it on.
-- The no-login services (Kilo, Pollinations, LLM7) may log prompts and use them to improve
+- The no-login service (Kilo) may log prompts and use them to improve
   their models. Your code itself (logic, names, comments) is still visible to the service
   answering. Use `/private` for code that must not leave your computer.
 - Encryption can't hide code from a model, which has to read it. HTTPS protects the trip.

@@ -267,7 +267,7 @@ class Manager:
                 rows]
         if not any(t.kind == "keyed" for t in router.tiers()):
             tips.append("Fastest upgrade: /connect groq (free key, answers in about 1-3 seconds) or /login "
-                        "(free OpenRouter account in one click). The no-login services are slower and shared.")
+                        "(free OpenRouter account in one click). The no-login service is slower and shared.")
         tips.append("Selecting less code (just the part you need help with) makes every answer faster.")
         return "\n\n".join(tips)
 
