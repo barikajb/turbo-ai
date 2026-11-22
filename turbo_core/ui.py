@@ -248,8 +248,8 @@ class ChatUI:
         self.console.print(line)
         if not router.private and not any(t.kind == "keyed" for t in router.tiers()):
             self.console.print(Text(
-                "  i No login yet: the free no-login service (Kilo) may log prompts (TURBO hides secrets and personal "
-                "details first). /login adds a free account in one click; /private keeps everything local.",
+                "  i Free no-login mode. For faster answers on heavy work: /login (free, one click). "
+                "Private code: /private.",
                 style=DIM))
         if router.private and not router.candidates("code"):
             from .router import LOCAL_HELP, LocalUnavailable
@@ -426,6 +426,7 @@ class ChatUI:
                 self.note(f"📎 Loaded the code around the error from {names}.", style="green")
                 context = f"{context}\n\n{extra}" if context else extra
                 edit_mode = True
+        self.heavy_tip(len(context or ""))
         self.console.print(Text("◆ TURBO", style=f"bold {ACCENT}"))
         try:
             result, _ = self.with_choices(lambda: stream_call(
@@ -448,6 +449,14 @@ class ChatUI:
                           "ask \"continue\", or raise TURBO_MAX_TOKENS)")
             self.apply_edits(result)
         self.console.print()
+
+    def heavy_tip(self, context_chars: int = 0, heavy: bool = False) -> None:
+        """Suggest /login for heavy jobs when using the no-login service (once a session)."""
+        from .onboarding import heavy_tip
+
+        tip = heavy_tip(self.assistant, context_chars, heavy)
+        if tip:
+            self.note(tip, style="cyan")
 
     # -- precise file edits (SEARCH/REPLACE, see coder.py)
 
@@ -492,6 +501,8 @@ class ChatUI:
         if result.stopped == "declined":
             self.note("Not applied. Nothing was changed.")
             return
+        if result.steps > 2 or result.repairs:
+            self.heavy_tip(heavy=True)  # a long repair: logging in makes these quicker
         if result.applied:
             names = ", ".join(sorted({c.rel for c in result.applied}))
             self.note(f"✔ Updated {names}. /undo puts the previous version back.", style="green")
@@ -932,6 +943,7 @@ class ChatUI:
                 return
             if not request:
                 return
+        self.heavy_tip(heavy=True)  # building a project is a heavy workload
         self.console.print(Text(f"◆ TURBO build · {self.builder_label()}" + (" · auto" if self.auto else ""),
                                 style=f"bold {ACCENT}"))
         self.building = True

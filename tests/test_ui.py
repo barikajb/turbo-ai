@@ -312,7 +312,7 @@ class RouterUiTests(unittest.TestCase):
         chat = self.make_ui()
         chat.handle_command("/status")
         text = output(chat.console)
-        for expected in ("Kilo", "Ollama on this computer", "not set (/login)", "No login yet"):
+        for expected in ("Kilo", "Ollama on this computer", "not set (/login)", "Free no-login mode"):
             self.assertIn(expected, text)
 
     def test_keys_are_masked(self):
@@ -321,7 +321,7 @@ class RouterUiTests(unittest.TestCase):
         text = output(chat.console)
         self.assertIn("TAIL", text)
         self.assertNotIn("s" * 10, text)
-        self.assertNotIn("No login yet", text)
+        self.assertNotIn("Free no-login mode", text)
 
     def test_private_toggle(self):
         chat = self.make_ui()

@@ -29,10 +29,26 @@ terminal: turbo ask/fix ──────────────────�
 ## Install
 
 You need **Python 3.10+** (Windows, macOS or Linux). Then `pip install turbo-eden.xi`
-(or `pipx install turbo-eden.xi`, see step 2) and type `turbo`. That's all: TURBO starts
-on free services that need no login.
+(or `pipx install turbo-eden.xi`, see step 2) and type `turbo`.
 
-Optional, any time later:
+The first time, TURBO asks one question (only once, ever):
+
+```
+How would you like to use TURBO? You only choose this once.
+
+  1. Start now - no login              free, nothing to set up
+     Good for questions, explaining code and everyday fixes.
+
+  2. Log in - faster, for heavy work   free account, one click in your browser
+     Faster answers and higher limits for big files, long fixes and building projects.
+```
+
+Pick **1** to start right away. If you later do something heavy (a big file, a long
+repair, building a project), TURBO suggests `/login` once, and you can log in then.
+Pick **2** and your browser opens for a free sign-in; if it doesn't work out, TURBO
+simply continues without a login.
+
+More options, any time:
 - `turbo login` (or `/login` in the chat): a free OpenRouter account in **one click**. Your
   browser opens, you click *Authorize*, and the key is saved for you. No copying keys.
 - `turbo connect groq` (or `/connect`): add a free Groq key. Groq is the fastest

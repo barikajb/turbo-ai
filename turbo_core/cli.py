@@ -317,6 +317,14 @@ def run_streamed(call, waiting_message: str, stream: bool, fancy: bool = False,
     return answer
 
 
+def print_heavy_tip(assistant: Assistant, context_chars: int) -> None:
+    from turbo_core.onboarding import heavy_tip
+
+    tip = heavy_tip(assistant, context_chars)
+    if tip:
+        status(tip)
+
+
 def cmd_ask(assistant: Assistant, args) -> int:
     context = None
     if args.file:
@@ -336,6 +344,7 @@ def cmd_ask(assistant: Assistant, args) -> int:
 
 def cmd_explain(assistant: Assistant, args) -> int:
     source = load_source(args.file, args.lines)
+    print_heavy_tip(assistant, len(source.selection))
     run_streamed(
         lambda on_token: assistant.explain(
             source.selection,
@@ -355,6 +364,7 @@ def cmd_explain(assistant: Assistant, args) -> int:
 
 def cmd_fix(assistant: Assistant, args) -> int:
     source = load_source(args.file, args.lines)
+    print_heavy_tip(assistant, len(source.selection))
     waiting = f"Fixing {source.label} lines {source.start}-{source.end}..."
     fix_kwargs = dict(
         filename=source.display_name,
@@ -772,6 +782,10 @@ def main(argv: list[str] | None = None, assistant: Assistant | None = None) -> i
                 if args.command == "doctor":
                     return cmd_doctor(None, args, setup_error=str(error))
                 raise
+        if args.command in (None, "chat", "ask", "explain", "fix", "build", "manage"):
+            from turbo_core.onboarding import maybe_welcome
+
+            maybe_welcome(assistant)  # first run only: no login, or log in for heavy work
         return args.func(assistant, args)
     except InputError as error:
         print(f"Error: {error}", file=sys.stderr)

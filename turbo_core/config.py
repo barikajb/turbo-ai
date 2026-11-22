@@ -199,7 +199,7 @@ class ConfigManager:
     """
 
     KEYS = ("openrouter_api_key", "groq_api_key", "gemini_api_key", "preferred_mode", "private_mode",
-            "proxy", "ollama_url", "ollama_model")
+            "proxy", "ollama_url", "ollama_model", "setup_done")
     SECRET_KEYS = ("openrouter_api_key", "groq_api_key", "gemini_api_key")
     ENV = {
         "openrouter_api_key": ("OPENROUTER_API_KEY",),
